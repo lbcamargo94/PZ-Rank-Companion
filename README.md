@@ -6,7 +6,7 @@ App de sincronização automática para o **PZ Community Rank**. Monitora os arq
 
 ## Como funciona
 
-1. O mod **PZCommunityRank** gera arquivos `.txt` com os dados da run em `%USERPROFILE%\Zomboid\Lua\pz_rank\`
+1. O mod **PZCommunityRank** gera arquivos `.txt` com os dados da run em `%USERPROFILE%\Zomboid\mod_storage\pzcommunityrank\pz_rank\` (Build 42.23+; até o 42.22 era `%USERPROFILE%\Zomboid\Lua\pz_rank\`)
 2. O Companion detecta o arquivo e envia o código ao backend via API
 3. O ranking é atualizado automaticamente
 
@@ -72,7 +72,7 @@ Baixe o instalador ou o executável portátil na página de [Releases](https://g
 
 Acessíveis pela janela principal (ícone de engrenagem ou seção inferior):
 
-- **Pasta monitorada** — caminho onde o mod salva os `.txt`. Padrão: `%USERPROFILE%\Zomboid\Lua\pz_rank\`. Use o botão 📁 para escolher outro local
+- **Pasta monitorada** — caminho onde o mod salva os `.txt`. Padrão: `%USERPROFILE%\Zomboid\mod_storage\pzcommunityrank\pz_rank\` (Build 42.23+). O Companion migra sozinho o caminho antigo `Zomboid\Lua\pz_rank` e continua observando essa pasta antiga se ela existir. Use o botão 📁 para escolher outro local
 - **Iniciar com o Windows** — inicia o Companion automaticamente no boot
 - **Desconectar** — remove o vínculo com a conta (permite trocar de nick)
 

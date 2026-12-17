@@ -146,20 +146,80 @@ const PROD_API_URL  = 'https://www.pzrank.com.br';
 const DEV_API_URL   = 'http://localhost:3000';
 const PROD_SITE_URL = 'https://www.pzrank.com.br';
 
-// Detecta o caminho onde o PZ escreve os arquivos quando rodado via Proton no Linux.
+// Pasta dos arquivos do mod dentro da pasta Zomboid do usuário.
+// Build 42.23+ (ModStorage): todo getFileWriter de um mod vai para
+// Zomboid/mod_storage/<id do mod em minúsculas>/, então o "pz_rank/" do mod vira
+// Zomboid/mod_storage/pzcommunityrank/pz_rank. Até o 42.22 era Zomboid/Lua/pz_rank.
+const MOD_DIR_PARTS    = ['mod_storage', 'pzcommunityrank', 'pz_rank'];
+
+// Caminho antigo (…/Zomboid/Lua/pz_rank) → caminho do 42.23 (…/Zomboid/mod_storage/pzcommunityrank/pz_rank).
+// Qualquer outro caminho escolhido pelo jogador fica como está.
+function migrateLegacyWatchDir(dir) {
+  if (!dir) return dir;
+  const parts = path.normalize(dir).split(/[\\/]+/).filter(Boolean);
+  const n = parts.length;
+  if (n < 3 || parts[n - 1].toLowerCase() !== 'pz_rank' || parts[n - 2].toLowerCase() !== 'lua') return dir;
+  return path.join(path.dirname(path.dirname(path.normalize(dir))), ...MOD_DIR_PARTS);
+}
+
+// Pasta antiga (…/Zomboid/Lua/pz_rank) correspondente à pasta do 42.23, se ela existir.
+// Quem ainda joga no 42.22 (offline) continua gravando lá: o Companion observa as duas.
+function legacyDirFor(dir) {
+  if (!dir) return null;
+  const parts = path.normalize(dir).split(/[\\/]+/).filter(Boolean).map(p => p.toLowerCase());
+  const n = parts.length;
+  if (n < 4 || parts[n - 1] !== 'pz_rank' || parts[n - 2] !== 'pzcommunityrank' || parts[n - 3] !== 'mod_storage') return null;
+  const legacy = path.join(path.dirname(path.dirname(path.dirname(path.normalize(dir)))), 'Lua', 'pz_rank');
+  return fs.existsSync(legacy) ? legacy : null;
+}
+
+// Pastas onde o mod pode gravar: a configurada primeiro, depois a antiga (se existir).
+function modDirs() {
+  const legacy = legacyDirFor(config.watchDir);
+  return legacy ? [config.watchDir, legacy] : [config.watchDir];
+}
+
+// Caminho de um arquivo do mod: a versão mais recente entre as pastas; sem nenhuma, a pasta configurada.
+function modFilePath(name) {
+  let best = null;
+  for (const dir of modDirs()) {
+    const fp = path.join(dir, name);
+    try {
+      const mtime = fs.statSync(fp).mtimeMs;
+      if (!best || mtime > best.mtime) best = { fp, mtime };
+    } catch {}
+  }
+  return best ? best.fp : path.join(config.watchDir, name);
+}
+
+// Grava um arquivo que o mod lê (ranking, whitelist) em todas as pastas do mod.
+function writeModFile(name, content) {
+  const out = [];
+  for (const dir of modDirs()) {
+    const fp = path.join(dir, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(fp, content, 'utf-8');
+    out.push(fp);
+  }
+  return out;
+}
+
+// Detecta a pasta Zomboid quando o PZ roda via Proton no Linux.
 // AppID do PZ = 108600. Verifica as 3 localizações padrão do Steam no Linux.
 function detectProtonPath() {
   if (process.platform !== 'linux') return null;
   const home = os.homedir();
-  const candidates = [
+  const pfxUser = ['steamapps', 'compatdata', '108600', 'pfx', 'drive_c', 'users', 'steamuser', 'Zomboid'];
+  const roots = [
     // Steam instalado via pacote nativo
-    path.join(home, '.local', 'share', 'Steam', 'steamapps', 'compatdata', '108600', 'pfx', 'drive_c', 'users', 'steamuser', 'Zomboid', 'Lua', 'pz_rank'),
+    path.join(home, '.local', 'share', 'Steam', ...pfxUser),
     // Steam instalado via symlink ~/.steam
-    path.join(home, '.steam', 'steam', 'steamapps', 'compatdata', '108600', 'pfx', 'drive_c', 'users', 'steamuser', 'Zomboid', 'Lua', 'pz_rank'),
+    path.join(home, '.steam', 'steam', ...pfxUser),
     // Steam instalado via Flatpak (ex: Cachy OS, SteamOS)
-    path.join(home, '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam', 'steamapps', 'compatdata', '108600', 'pfx', 'drive_c', 'users', 'steamuser', 'Zomboid', 'Lua', 'pz_rank'),
+    path.join(home, '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam', ...pfxUser),
   ];
-  return candidates.find(p => fs.existsSync(p)) || null;
+  const root = roots.find(p => fs.existsSync(p));
+  return root ? path.join(root, ...MOD_DIR_PARTS) : null;
 }
 
 const DEFAULT_CONFIG = {
@@ -167,7 +227,7 @@ const DEFAULT_CONFIG = {
   playerToken:   '',
   playerId:      '',
   apiUrl:        app.isPackaged ? PROD_API_URL : DEV_API_URL,
-  watchDir:      path.join(os.homedir(), 'Zomboid', 'Lua', 'pz_rank'),
+  watchDir:      path.join(os.homedir(), 'Zomboid', ...MOD_DIR_PARTS),
   autostart:     false,
   notifications: 'all', // 'all' | 'errors-only' | 'none'
   savedProfiles: [], // [{ nick, playerTokenEncrypted, playerId }]
@@ -185,7 +245,16 @@ function loadConfig() {
       saved.playerToken = decryptToken(saved.playerTokenEncrypted);
       delete saved.playerTokenEncrypted;
     }
-    return { ...DEFAULT_CONFIG, ...saved };
+    const merged = { ...DEFAULT_CONFIG, ...saved };
+    // Build 42.23 mudou a pasta dos arquivos do mod (ModStorage): migra quem ainda
+    // tem o caminho antigo …/Zomboid/Lua/pz_rank salvo na configuração.
+    const migrated = migrateLegacyWatchDir(merged.watchDir);
+    if (migrated !== merged.watchDir) {
+      console.log('[config] pasta do mod migrada para o Build 42.23:', merged.watchDir, '->', migrated);
+      merged.watchDir = migrated;
+      merged._watchDirMigrated = true;
+    }
+    return merged;
   } catch {
     return { ...DEFAULT_CONFIG };
   }
@@ -393,6 +462,12 @@ app.on('second-instance', () => mainWindow && (mainWindow.show(), mainWindow.foc
 
 app.whenReady().then(() => {
   config = loadConfig();
+  if (config._watchDirMigrated) {
+    delete config._watchDirMigrated;
+    saveConfig();
+    // Códigos na fila vieram da pasta antiga (antes do 42.23) e já expiraram.
+    saveQueue([]);
+  }
   _queue = loadQueue();
   loadHistory();
   db.init(app.getPath('userData'));
@@ -570,7 +645,7 @@ function startWatcher() {
   }
 
   const chokidar = require('chokidar');
-  watcher = chokidar.watch(config.watchDir, {
+  watcher = chokidar.watch(modDirs(), {
     persistent:       true,
     ignoreInitial:    true,
     awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 100 },
@@ -621,9 +696,9 @@ function startWatcher() {
 async function triggerManualSync() {
   if (!config.playerToken) return { success: false, error: 'Jogador não conectado.' };
   try {
-    const files = fs.readdirSync(config.watchDir)
+    const files = modDirs().flatMap(dir => fs.readdirSync(dir)
       .filter(f => f.endsWith('.txt') && f !== 'pz_rank_allowed_mods.txt')
-      .map(f => { const fp = path.join(config.watchDir, f); return { fp, mtime: fs.statSync(fp).mtimeMs }; })
+      .map(f => { const fp = path.join(dir, f); return { fp, mtime: fs.statSync(fp).mtimeMs }; }))
       .sort((a, b) => b.mtime - a.mtime);
     if (files.length === 0) return { success: false, error: 'Nenhum arquivo de rank encontrado na pasta.' };
     const content = fs.readFileSync(files[0].fp, 'utf-8');
@@ -839,7 +914,7 @@ function sanitizeCharName(name) {
 // onde sandbox e rank são gerados ao mesmo tempo e o sandbox POST chega primeiro.
 async function trySendSandboxForCharacter(characterName) {
   const safeName    = sanitizeCharName(characterName);
-  const sandboxPath = path.join(config.watchDir, `pz_rank_sandbox_${safeName}.log`);
+  const sandboxPath = modFilePath(`pz_rank_sandbox_${safeName}.log`);
   if (!fs.existsSync(sandboxPath)) return;
   console.log('[sandbox] enviando após rank sync:', sandboxPath);
   await handleNewSandboxFile(sandboxPath);
@@ -1040,9 +1115,7 @@ async function fetchAndWriteRank() {
       ].join('|'));
     });
 
-    const outPath = path.join(config.watchDir, 'pz_rank_rank.log');
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.writeFileSync(outPath, lines.join('\n') + '\n', 'utf-8');
+    const outPath = writeModFile('pz_rank_rank.log', lines.join('\n') + '\n').join(', ');
     console.log(`[rank] arquivo atualizado: ${entries.length} entradas -> ${outPath}`);
   } catch (err) {
     console.warn('[rank] falha ao buscar ranking:', err.message);
@@ -1066,9 +1139,7 @@ async function fetchAndWriteAllowedMods() {
       lines.push((m.is_required ? 'REQUIRE:' : 'ALLOW:') + m.mod_id);
     }
 
-    const outPath = path.join(config.watchDir, 'pz_rank_allowed_mods.txt');
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.writeFileSync(outPath, lines.join('\n') + '\n', 'utf-8');
+    const outPath = writeModFile('pz_rank_allowed_mods.txt', lines.join('\n') + '\n').join(', ');
     console.log(`[mods] whitelist atualizada: ${mods.length} mod(s) -> ${outPath}`);
     return { success: true, count: mods.length };
   } catch (err) {
@@ -1093,7 +1164,7 @@ function charNameFromFilePath(filePath) {
 // Retorna { character, stats } ou null se ausente/inválido (o sync segue sem stats).
 function readStatsFile(charName) {
   if (!charName) return null;
-  const statsPath = path.join(config.watchDir, `pz_rank_stats_${charName}.log`);
+  const statsPath = modFilePath(`pz_rank_stats_${charName}.log`);
   try {
     const data = JSON.parse(fs.readFileSync(statsPath, 'utf-8'));
     if (!data || data.type !== 'rank_stats' || typeof data.character !== 'string') return null;
@@ -1104,7 +1175,7 @@ function readStatsFile(charName) {
 
 function readHeatmapDelta(charName) {
   if (!charName) return null;
-  const heatmapPath = path.join(config.watchDir, `pz_rank_heatmap_${charName}.log`);
+  const heatmapPath = modFilePath(`pz_rank_heatmap_${charName}.log`);
   try {
     const data = JSON.parse(fs.readFileSync(heatmapPath, 'utf-8'));
     return Array.isArray(data) && data.length > 0 ? data : null;
@@ -1356,7 +1427,8 @@ ipcMain.handle('pick-folder', async () => {
 });
 
 ipcMain.handle('use-proton-path', (_, protonPath) => {
-  if (!protonPath || !fs.existsSync(protonPath)) return { success: false, error: 'Caminho Proton não encontrado.' };
+  // No 42.23 a pasta do mod só existe depois do primeiro arquivo gravado: basta a pasta Zomboid existir.
+  if (!protonPath || !fs.existsSync(path.resolve(protonPath, '..', '..', '..'))) return { success: false, error: 'Caminho Proton não encontrado.' };
   config.watchDir = protonPath;
   saveConfig();
   startWatcher();
